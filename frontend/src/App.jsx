@@ -1,5 +1,7 @@
-import PhishingDetector from "./PhishingDetector";
+import PhishingDetector from './PhishingDetector'
 
-export default function App() {
-  return <PhishingDetector />;
+function App() {
+  return <PhishingDetector />
 }
+
+export default App

@@ -1,397 +1,576 @@
-import { useState, useCallback } from "react";
+import { useState, useRef } from "react";
 
-const API_URL = "http://localhost:5000/api/analyze";
+const API_URL = "http://localhost:5000";
 
-const SAMPLE_PHISHING = `De: service@paypal-secure-verify.xyz
-Objet: URGENT : Votre compte PayPal a été suspendu !
-
-Cher client,
-
-Nous avons détecté une activité inhabituelle sur votre compte. Votre accès a été temporairement bloqué pour votre sécurité.
-
-Vous devez VÉRIFIER VOTRE IDENTITÉ dans les 24 heures pour éviter la fermeture définitive de votre compte.
-
-Cliquez ici : http://paypal-account-verify.xyz/login?token=abc123
-
-Agissez MAINTENANT ou votre compte sera suspendu définitivement !!! 
-
-L'équipe de sécurité PayPal`;
-
-const SAMPLE_LEGIT = `De: newsletter@medium.com
-Objet: Vos recommandations hebdomadaires de lecture
-
-Bonjour,
-
-Voici une sélection d'articles recommandés pour vous cette semaine, basée sur vos intérêts.
-
-- Introduction à la programmation fonctionnelle
-- Les tendances UX/UI en 2024
-- Comment optimiser ses requêtes SQL
-
-Bonne lecture !
-
-© 2024 Medium. Tous droits réservés.
-Pour vous désabonner, cliquez ici. Politique de confidentialité.`;
-
-const LABEL_CONFIG = {
-  PHISHING: {
-    color: "#D14343",
-    bg: "#FFF0F0",
-    border: "#F5C0C0",
-    badge: "#B23232",
-    icon: "⚠",
-    title: "Phishing détecté",
-    desc: "Ce message présente de forts indicateurs d'une tentative de phishing.",
-  },
-  SUSPECT: {
-    color: "#B26A00",
-    bg: "#FFFBF0",
-    border: "#FAD07A",
-    badge: "#8A5200",
-    icon: "?",
-    title: "Message suspect",
-    desc: "Ce message contient des éléments suspects. Soyez prudent.",
-  },
-  LEGITIME: {
-    color: "#1A7A4A",
-    bg: "#F0FAF4",
-    border: "#A3D9BA",
-    badge: "#155C39",
-    icon: "✓",
-    title: "Message légitime",
-    desc: "Ce message ne présente pas de signes évidents de phishing.",
-  },
+// ── Risk color mapping ────────────────────────────────────────────────────────
+const RISK = {
+  HIGH:       { bg: "#ff2d2d", text: "#fff",    label: "HIGH RISK"   },
+  MEDIUM:     { bg: "#ff8c00", text: "#fff",    label: "MEDIUM RISK" },
+  LOW:        { bg: "#00c853", text: "#fff",    label: "LOW RISK"    },
+  LEGITIMATE: { bg: "#00c853", text: "#fff",    label: "SAFE"        },
+  PHISHING:   { bg: "#ff2d2d", text: "#fff",    label: "PHISHING"    },
 };
 
-function ScoreBar({ score }) {
-  const pct = Math.round(score * 100);
-  const color = score >= 0.45 ? "#D14343" : score >= 0.25 ? "#C97A00" : "#1A7A4A";
+// ── Animated Shield SVG ───────────────────────────────────────────────────────
+function ShieldIcon({ verdict, spinning }) {
+  const color = !verdict ? "#4a9eff"
+    : verdict === "PHISHING" ? "#ff2d2d" : "#00c853";
+
   return (
-    <div>
-      <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
-        <span style={{ fontSize: 12, color: "#6B7280", fontFamily: "monospace" }}>Score de risque</span>
-        <span style={{ fontSize: 13, fontWeight: 600, color, fontFamily: "monospace" }}>{pct}%</span>
+    <svg width="90" height="90" viewBox="0 0 90 90" style={{
+      filter: `drop-shadow(0 0 18px ${color}88)`,
+      animation: spinning ? "spin 1s linear infinite" : "pulse 2s ease-in-out infinite",
+      transition: "filter 0.5s ease"
+    }}>
+      <defs>
+        <linearGradient id="shieldGrad" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stopColor={color} stopOpacity="0.9"/>
+          <stop offset="100%" stopColor={color} stopOpacity="0.4"/>
+        </linearGradient>
+      </defs>
+      <path
+        d="M45 8 L78 22 L78 48 C78 65 62 78 45 84 C28 78 12 65 12 48 L12 22 Z"
+        fill="url(#shieldGrad)"
+        stroke={color}
+        strokeWidth="2"
+      />
+      {!spinning && verdict === "PHISHING" && (
+        <text x="45" y="56" textAnchor="middle" fontSize="28" fill="#fff">⚠</text>
+      )}
+      {!spinning && verdict === "LEGITIMATE" && (
+        <text x="45" y="56" textAnchor="middle" fontSize="28" fill="#fff">✓</text>
+      )}
+      {!spinning && !verdict && (
+        <text x="45" y="56" textAnchor="middle" fontSize="22" fill="#fff">🛡</text>
+      )}
+    </svg>
+  );
+}
+
+// ── Probability Bar ───────────────────────────────────────────────────────────
+function ProbBar({ prob }) {
+  const pct     = Math.round(prob * 100);
+  const color   = pct >= 85 ? "#ff2d2d" : pct >= 50 ? "#ff8c00" : "#00c853";
+
+  return (
+    <div style={{ margin: "18px 0" }}>
+      <div style={{ display: "flex", justifyContent: "space-between",
+                    marginBottom: 6, fontSize: 13, color: "#94a3b8" }}>
+        <span>Phishing Probability</span>
+        <span style={{ fontWeight: 700, color, fontSize: 15 }}>{pct}%</span>
       </div>
-      <div style={{ height: 6, background: "#F0EDE8", borderRadius: 99, overflow: "hidden" }}>
-        <div
-          style={{
-            height: "100%",
-            width: `${pct}%`,
-            background: color,
-            borderRadius: 99,
-            transition: "width 0.8s cubic-bezier(0.16,1,0.3,1)",
-          }}
-        />
+      <div style={{ background: "#1e293b", borderRadius: 99, height: 10, overflow: "hidden" }}>
+        <div style={{
+          width: `${pct}%`, height: "100%",
+          background: `linear-gradient(90deg, ${color}88, ${color})`,
+          borderRadius: 99,
+          transition: "width 0.8s cubic-bezier(.4,0,.2,1)",
+          boxShadow: `0 0 8px ${color}66`
+        }} />
       </div>
     </div>
   );
 }
 
-function FeatureRow({ label, value, highlight }) {
-  return (
-    <div
-      style={{
-        display: "flex",
-        justifyContent: "space-between",
-        alignItems: "center",
-        padding: "6px 0",
-        borderBottom: "0.5px solid #F0EDE8",
-      }}
-    >
-      <span style={{ fontSize: 12, color: "#6B7280" }}>{label}</span>
-      <span
-        style={{
-          fontSize: 12,
-          fontWeight: 600,
-          fontFamily: "monospace",
-          color: highlight ? "#C14343" : "#374151",
-        }}
-      >
-        {value}
-      </span>
-    </div>
-  );
-}
+// ── Example Emails ────────────────────────────────────────────────────────────
+const EXAMPLES = [
+  {
+    label: "🚨 Phishing",
+    subject: "URGENT: Your account will be suspended!",
+    body: "Dear Customer, your account has been compromised. Click the link IMMEDIATELY to verify your identity: http://secure-login-update.xyz/verify?token=abc123free\nFailure to act within 24 hours will result in termination."
+  },
+  {
+    label: "✅ Legitimate",
+    subject: "Meeting notes from yesterday's product review",
+    body: "Hi team, please find below the notes from yesterday's product review meeting.\nKey decisions: we will proceed with the Q3 roadmap as discussed.\nNext meeting is scheduled for Thursday at 3pm in room B.\nBest regards, Sarah"
+  },
+  {
+    label: "🚨 Nigerian Fraud",
+    subject: "CONFIDENTIAL BUSINESS PROPOSAL — $15.5 MILLION USD",
+    body: "Dear Friend, I am DR. JAMES KOFI, senior official at the Central Bank of Nigeria. I have a business proposal of $15.5 million USD. This transaction is 100% risk free. Reply with your bank details to proceed."
+  },
+  {
+    label: "🚨 Fake Delivery",
+    subject: "Your package has been delayed — action required",
+    body: "We attempted to deliver your package but failed. Please reschedule at: http://track-parcel-now.info/redeliver?id=8834\nYour package will be returned after 48 hours."
+  }
+];
 
-function ResultCard({ result }) {
-  const cfg = LABEL_CONFIG[result.label];
-  return (
-    <div
-      style={{
-        border: `1.5px solid ${cfg.border}`,
-        borderRadius: 14,
-        background: cfg.bg,
-        overflow: "hidden",
-        animation: "slideUp 0.4s cubic-bezier(0.16,1,0.3,1)",
-      }}
-    >
-      {/* Header */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 14,
-          padding: "18px 22px",
-          borderBottom: `1px solid ${cfg.border}`,
-        }}
-      >
-        <div
-          style={{
-            width: 42,
-            height: 42,
-            borderRadius: "50%",
-            background: cfg.color,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            color: "#fff",
-            fontSize: 20,
-            fontWeight: 700,
-            flexShrink: 0,
-          }}
-        >
-          {cfg.icon}
-        </div>
-        <div style={{ flex: 1 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 3 }}>
-            <span style={{ fontSize: 17, fontWeight: 700, color: cfg.color, fontFamily: "'Playfair Display', Georgia, serif" }}>
-              {cfg.title}
-            </span>
-            <span
-              style={{
-                fontSize: 11,
-                fontWeight: 600,
-                background: cfg.badge,
-                color: "#fff",
-                padding: "2px 9px",
-                borderRadius: 99,
-                letterSpacing: "0.05em",
-                textTransform: "uppercase",
-              }}
-            >
-              {result.label}
-            </span>
-          </div>
-          <p style={{ fontSize: 13, color: "#6B7280", margin: 0 }}>{cfg.desc}</p>
-        </div>
-        <div style={{ textAlign: "right" }}>
-          <div style={{ fontSize: 11, color: "#9CA3AF", marginBottom: 2 }}>Confiance</div>
-          <div style={{ fontSize: 14, fontWeight: 600, color: cfg.color }}>{result.confidence}</div>
-        </div>
-      </div>
-
-      {/* Score Bar */}
-      <div style={{ padding: "16px 22px 0" }}>
-        <ScoreBar score={result.score} />
-      </div>
-
-      {/* Grid 2 colonnes */}
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 0 }}>
-        {/* Indicateurs déclenchés */}
-        <div style={{ padding: "16px 22px", borderRight: `0.5px solid ${cfg.border}` }}>
-          <div style={{ fontSize: 11, fontWeight: 600, color: "#9CA3AF", letterSpacing: "0.08em", textTransform: "uppercase", marginBottom: 10 }}>
-            Indicateurs détectés
-          </div>
-          {result.indicators.length === 0 ? (
-            <p style={{ fontSize: 12, color: "#9CA3AF", margin: 0 }}>Aucun indicateur suspect.</p>
-          ) : (
-            result.indicators.map((ind, i) => (
-              <div key={i} style={{ display: "flex", alignItems: "flex-start", gap: 7, marginBottom: 6 }}>
-                <span style={{ fontSize: 11, color: cfg.color, marginTop: 1, flexShrink: 0 }}>●</span>
-                <span style={{ fontSize: 12, color: "#374151", lineHeight: 1.4 }}>{ind}</span>
-              </div>
-            ))
-          )}
-        </div>
-
-        {/* Features techniques */}
-        <div style={{ padding: "16px 22px" }}>
-          <div style={{ fontSize: 11, fontWeight: 600, color: "#9CA3AF", letterSpacing: "0.08em", textTransform: "uppercase", marginBottom: 10 }}>
-            Analyse technique
-          </div>
-          <FeatureRow label="Mots-clés phishing" value={result.features.phishing_keywords} highlight={result.features.phishing_keywords > 0} />
-          <FeatureRow label="Indicateurs légitimes" value={result.features.legit_indicators} />
-          <FeatureRow label="URLs suspectes" value={result.features.suspicious_urls} highlight={result.features.suspicious_urls > 0} />
-          <FeatureRow label="Ratio majuscules" value={`${Math.round(result.features.caps_ratio * 100)}%`} highlight={result.features.caps_ratio > 0.15} />
-          <FeatureRow label="Points d'exclamation" value={result.features.exclamation_count} highlight={result.features.exclamation_count > 3} />
-          <FeatureRow label="Longueur (mots)" value={result.features.word_count} />
-        </div>
-      </div>
-
-      {/* Footer */}
-      <div style={{ padding: "10px 22px", borderTop: `0.5px solid ${cfg.border}`, background: "rgba(0,0,0,0.02)" }}>
-        <span style={{ fontSize: 11, color: "#9CA3AF" }}>
-          Analysé le {new Date(result.analyzed_at).toLocaleString("fr-FR")} · {result.text_length} caractères
-        </span>
-      </div>
-    </div>
-  );
-}
-
+// ── Main Component ────────────────────────────────────────────────────────────
 export default function PhishingDetector() {
-  const [text, setText] = useState("");
-  const [result, setResult] = useState(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState(null);
+  const [subject,  setSubject]  = useState("");
+  const [body,     setBody]     = useState("");
+  const [result,   setResult]   = useState(null);
+  const [loading,  setLoading]  = useState(false);
+  const [error,    setError]    = useState(null);
+  const [history,  setHistory]  = useState([]);
+  const resultRef = useRef(null);
 
-  const analyze = useCallback(async () => {
-    if (!text.trim() || loading) return;
+  // ── Analyze ────────────────────────────────────────────────────────────────
+  async function analyze() {
+    if (!subject.trim() && !body.trim()) return;
+
     setLoading(true);
-    setError(null);
     setResult(null);
+    setError(null);
 
     try {
-      const res = await fetch(API_URL, {
-        method: "POST",
+      const res = await fetch(`${API_URL}/predict`, {
+        method:  "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: text.trim() }),
+        body:    JSON.stringify({ subject, body })
       });
+
+      if (!res.ok) throw new Error(`Server error: ${res.status}`);
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Erreur serveur");
       setResult(data);
-    } catch (err) {
-      setError(err.message || "Impossible de contacter le serveur. Vérifiez que le backend est démarré.");
+
+      // Add to history
+      setHistory(h => [{
+        subject: subject.slice(0, 50),
+        verdict: data.verdict,
+        prob:    data.phishing_prob,
+        time:    new Date().toLocaleTimeString()
+      }, ...h].slice(0, 6));
+
+      setTimeout(() => resultRef.current?.scrollIntoView({ behavior: "smooth" }), 100);
+
+    } catch (e) {
+      setError(e.message.includes("fetch")
+        ? "Cannot connect to backend. Make sure Flask is running on port 5000."
+        : e.message);
     } finally {
       setLoading(false);
     }
-  }, [text, loading]);
+  }
 
-  const charCount = text.length;
-  const isValid = text.trim().length >= 10;
+  function loadExample(ex) {
+    setSubject(ex.subject);
+    setBody(ex.body);
+    setResult(null);
+    setError(null);
+  }
 
+  function clear() {
+    setSubject(""); setBody(""); setResult(null); setError(null);
+  }
+
+  // ── Styles ────────────────────────────────────────────────────────────────
+  const s = {
+    page: {
+      minHeight: "100vh",
+      background: "linear-gradient(135deg, #020817 0%, #0f172a 50%, #020817 100%)",
+      fontFamily: "'IBM Plex Mono', 'Courier New', monospace",
+      color: "#e2e8f0",
+      padding: "0 0 60px 0",
+    },
+    header: {
+      background: "rgba(15,23,42,0.95)",
+      borderBottom: "1px solid #1e293b",
+      padding: "20px 0",
+      textAlign: "center",
+      position: "sticky",
+      top: 0,
+      zIndex: 100,
+      backdropFilter: "blur(12px)",
+    },
+    headerTitle: {
+      fontSize: "clamp(18px,3vw,26px)",
+      fontWeight: 700,
+      letterSpacing: "0.15em",
+      color: "#4a9eff",
+      margin: 0,
+    },
+    headerSub: {
+      fontSize: 12,
+      color: "#64748b",
+      letterSpacing: "0.2em",
+      marginTop: 4,
+    },
+    main: {
+      maxWidth: 860,
+      margin: "0 auto",
+      padding: "32px 20px",
+    },
+    card: {
+      background: "rgba(15,23,42,0.8)",
+      border: "1px solid #1e293b",
+      borderRadius: 16,
+      padding: "28px 32px",
+      marginBottom: 24,
+      backdropFilter: "blur(8px)",
+    },
+    label: {
+      fontSize: 11,
+      letterSpacing: "0.2em",
+      color: "#4a9eff",
+      fontWeight: 700,
+      display: "block",
+      marginBottom: 8,
+      textTransform: "uppercase",
+    },
+    input: {
+      width: "100%",
+      background: "#0f172a",
+      border: "1px solid #1e293b",
+      borderRadius: 8,
+      color: "#e2e8f0",
+      fontFamily: "'IBM Plex Mono', monospace",
+      fontSize: 14,
+      padding: "12px 16px",
+      outline: "none",
+      transition: "border-color 0.2s",
+      boxSizing: "border-box",
+    },
+    textarea: {
+      width: "100%",
+      background: "#0f172a",
+      border: "1px solid #1e293b",
+      borderRadius: 8,
+      color: "#e2e8f0",
+      fontFamily: "'IBM Plex Mono', monospace",
+      fontSize: 13,
+      padding: "12px 16px",
+      outline: "none",
+      resize: "vertical",
+      minHeight: 160,
+      lineHeight: 1.6,
+      boxSizing: "border-box",
+    },
+    btn: {
+      background: "linear-gradient(135deg, #1d4ed8, #4a9eff)",
+      color: "#fff",
+      border: "none",
+      borderRadius: 8,
+      padding: "14px 36px",
+      fontSize: 13,
+      fontWeight: 700,
+      letterSpacing: "0.15em",
+      cursor: "pointer",
+      fontFamily: "'IBM Plex Mono', monospace",
+      transition: "opacity 0.2s, transform 0.1s",
+      textTransform: "uppercase",
+    },
+    btnClear: {
+      background: "transparent",
+      color: "#64748b",
+      border: "1px solid #1e293b",
+      borderRadius: 8,
+      padding: "14px 24px",
+      fontSize: 13,
+      fontWeight: 600,
+      letterSpacing: "0.1em",
+      cursor: "pointer",
+      fontFamily: "'IBM Plex Mono', monospace",
+      marginLeft: 12,
+    },
+    exBtn: {
+      background: "#0f172a",
+      border: "1px solid #1e293b",
+      borderRadius: 6,
+      color: "#94a3b8",
+      fontSize: 12,
+      padding: "6px 14px",
+      cursor: "pointer",
+      fontFamily: "'IBM Plex Mono', monospace",
+      transition: "border-color 0.2s, color 0.2s",
+      marginRight: 8,
+      marginBottom: 8,
+    },
+    sectionTitle: {
+      fontSize: 11,
+      letterSpacing: "0.25em",
+      color: "#64748b",
+      textTransform: "uppercase",
+      fontWeight: 700,
+      marginBottom: 16,
+    },
+  };
+
+  // ── Result Card ─────────────────────────────────────────────────────────────
+  const ResultCard = () => {
+    if (!result) return null;
+    const isPhishing = result.verdict === "PHISHING";
+    const borderColor = isPhishing ? "#ff2d2d" : "#00c853";
+    const pct = Math.round(result.phishing_prob * 100);
+
+    return (
+      <div ref={resultRef} style={{
+        ...s.card,
+        border: `1px solid ${borderColor}44`,
+        boxShadow: `0 0 40px ${borderColor}22`,
+        animation: "fadeIn 0.4s ease"
+      }}>
+        {/* Header */}
+        <div style={{ display: "flex", alignItems: "center", gap: 24, marginBottom: 24 }}>
+          <ShieldIcon verdict={result.verdict} spinning={false} />
+          <div>
+            <div style={{
+              fontSize: "clamp(22px,4vw,32px)",
+              fontWeight: 900,
+              color: borderColor,
+              letterSpacing: "0.05em",
+              lineHeight: 1,
+            }}>
+              {isPhishing ? "⚠ PHISHING DETECTED" : "✓ EMAIL IS SAFE"}
+            </div>
+            <div style={{ color: "#64748b", fontSize: 13, marginTop: 6 }}>
+              Risk Level:&nbsp;
+              <span style={{
+                background: borderColor,
+                color: "#fff",
+                padding: "2px 10px",
+                borderRadius: 99,
+                fontSize: 11,
+                fontWeight: 700,
+                letterSpacing: "0.1em"
+              }}>
+                {result.risk_level}
+              </span>
+              &nbsp;&nbsp;|&nbsp;&nbsp;
+              Analyzed in {result.elapsed_ms}ms
+            </div>
+          </div>
+        </div>
+
+        {/* Prob bar */}
+        <ProbBar prob={result.phishing_prob} />
+
+        {/* Stats grid */}
+        <div style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(3, 1fr)",
+          gap: 12,
+          marginTop: 20
+        }}>
+          {[
+            { label: "Phishing Prob", value: `${pct}%`,
+              color: pct >= 50 ? "#ff2d2d" : "#00c853" },
+            { label: "Confidence",   value: `${Math.round(result.confidence * 100)}%`,
+              color: "#4a9eff" },
+            { label: "Verdict",      value: result.verdict,
+              color: isPhishing ? "#ff2d2d" : "#00c853" },
+          ].map(({ label, value, color }) => (
+            <div key={label} style={{
+              background: "#0f172a",
+              border: "1px solid #1e293b",
+              borderRadius: 10,
+              padding: "16px",
+              textAlign: "center"
+            }}>
+              <div style={{ fontSize: 11, color: "#64748b",
+                            letterSpacing: "0.15em", marginBottom: 6 }}>
+                {label.toUpperCase()}
+              </div>
+              <div style={{ fontSize: 22, fontWeight: 800, color }}>{value}</div>
+            </div>
+          ))}
+        </div>
+
+        {/* Warning message */}
+        {isPhishing && (
+          <div style={{
+            marginTop: 20,
+            background: "#ff2d2d11",
+            border: "1px solid #ff2d2d33",
+            borderRadius: 8,
+            padding: "14px 18px",
+            fontSize: 13,
+            color: "#fca5a5",
+            lineHeight: 1.6,
+          }}>
+            ⚠️ <strong>Warning:</strong> This email shows characteristics of a phishing attack.
+            Do not click any links, do not provide personal information, and report this email
+            to your security team.
+          </div>
+        )}
+        {!isPhishing && (
+          <div style={{
+            marginTop: 20,
+            background: "#00c85311",
+            border: "1px solid #00c85333",
+            borderRadius: 8,
+            padding: "14px 18px",
+            fontSize: 13,
+            color: "#86efac",
+            lineHeight: 1.6,
+          }}>
+            ✅ <strong>Safe:</strong> This email appears to be legitimate. Always stay cautious
+            with unexpected links or attachments even in safe emails.
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  // ── Render ─────────────────────────────────────────────────────────────────
   return (
-    <div style={{ fontFamily: "'DM Sans', system-ui, sans-serif", maxWidth: 780, margin: "0 auto", padding: "0 0 40px" }}>
+    <div style={s.page}>
       <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600&family=Playfair+Display:wght@700&display=swap');
-        @keyframes slideUp { from { opacity:0; transform:translateY(16px); } to { opacity:1; transform:translateY(0); } }
-        @keyframes spin { to { transform:rotate(360deg); } }
-        textarea:focus { outline:none; border-color:#374151 !important; box-shadow: 0 0 0 3px rgba(55,65,81,0.08); }
-        textarea::placeholder { color: #C4BFB8; }
+        @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600;700&display=swap');
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        @keyframes pulse {
+          0%,100% { transform: scale(1); }
+          50%      { transform: scale(1.06); }
+        }
+        @keyframes spin {
+          from { transform: rotate(0deg); }
+          to   { transform: rotate(360deg); }
+        }
+        @keyframes fadeIn {
+          from { opacity: 0; transform: translateY(16px); }
+          to   { opacity: 1; transform: translateY(0); }
+        }
+        input:focus, textarea:focus {
+          border-color: #4a9eff !important;
+          box-shadow: 0 0 0 3px #4a9eff22;
+        }
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-track { background: #0f172a; }
+        ::-webkit-scrollbar-thumb { background: #1e293b; border-radius: 99px; }
       `}</style>
 
-      {/* Header */}
-      <div style={{ marginBottom: 28 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 11, marginBottom: 6 }}>
-          <div style={{ width: 34, height: 34, borderRadius: 9, background: "#1C1917", display: "flex", alignItems: "center", justifyContent: "center" }}>
-            <span style={{ fontSize: 18 }}>🛡</span>
+      {/* ── Header ── */}
+      <header style={s.header}>
+        <div style={{ display: "flex", alignItems: "center",
+                      justifyContent: "center", gap: 14 }}>
+          <ShieldIcon verdict={null} spinning={loading} />
+          <div>
+            <h1 style={s.headerTitle}>PHISHING DETECTOR</h1>
+            <p style={s.headerSub}>BiLSTM · Deep Learning · NLP</p>
           </div>
-          <h1 style={{ fontSize: 22, fontWeight: 700, color: "#111827", margin: 0, fontFamily: "'Playfair Display', Georgia, serif" }}>
-            PhishGuard
-          </h1>
-          <span style={{ fontSize: 11, fontWeight: 600, background: "#111827", color: "#fff", padding: "3px 9px", borderRadius: 99, letterSpacing: "0.06em" }}>
-            IA
-          </span>
         </div>
-        <p style={{ fontSize: 14, color: "#6B7280", margin: 0 }}>
-          Analyse NLP temps réel pour détecter les tentatives de phishing dans vos emails.
-        </p>
-      </div>
+      </header>
 
-      {/* Textarea */}
-      <div style={{ marginBottom: 12 }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 7 }}>
-          <label style={{ fontSize: 13, fontWeight: 600, color: "#374151", letterSpacing: "0.01em" }}>
-            Contenu de l'email ou texte suspect
-          </label>
-          <span style={{ fontSize: 12, color: charCount > 45000 ? "#C14343" : "#9CA3AF", fontFamily: "monospace" }}>
-            {charCount.toLocaleString()} / 50 000
-          </span>
+      <main style={s.main}>
+
+        {/* ── Quick Examples ── */}
+        <div style={{ marginBottom: 20 }}>
+          <p style={s.sectionTitle}>Quick Examples</p>
+          <div style={{ display: "flex", flexWrap: "wrap" }}>
+            {EXAMPLES.map(ex => (
+              <button key={ex.label} style={s.exBtn}
+                onMouseEnter={e => {
+                  e.target.style.borderColor = "#4a9eff";
+                  e.target.style.color = "#4a9eff";
+                }}
+                onMouseLeave={e => {
+                  e.target.style.borderColor = "#1e293b";
+                  e.target.style.color = "#94a3b8";
+                }}
+                onClick={() => loadExample(ex)}>
+                {ex.label}
+              </button>
+            ))}
+          </div>
         </div>
-        <textarea
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          placeholder="Collez ici le contenu de l'email, le texte d'un SMS ou d'un message suspect..."
-          rows={9}
-          style={{
-            width: "100%",
-            padding: "14px 16px",
-            border: "1.5px solid #E5E0DA",
-            borderRadius: 12,
-            fontSize: 13,
-            lineHeight: 1.7,
-            resize: "vertical",
-            background: "#FAFAF9",
-            color: "#1F2937",
-            fontFamily: "inherit",
-            boxSizing: "border-box",
-            transition: "border-color 0.15s, box-shadow 0.15s",
-          }}
-        />
-      </div>
 
-      {/* Boutons sample + action */}
-      <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginBottom: 20 }}>
-        <button
-          onClick={() => { setText(SAMPLE_PHISHING); setResult(null); setError(null); }}
-          style={{
-            fontSize: 12, padding: "7px 14px", border: "1px solid #F5C0C0", borderRadius: 8,
-            background: "#FFF5F5", color: "#B23232", cursor: "pointer", fontFamily: "inherit", fontWeight: 500,
-          }}
-        >
-          📧 Exemple phishing
-        </button>
-        <button
-          onClick={() => { setText(SAMPLE_LEGIT); setResult(null); setError(null); }}
-          style={{
-            fontSize: 12, padding: "7px 14px", border: "1px solid #A3D9BA", borderRadius: 8,
-            background: "#F0FAF5", color: "#155C39", cursor: "pointer", fontFamily: "inherit", fontWeight: 500,
-          }}
-        >
-          📧 Exemple légitime
-        </button>
-        <button
-          onClick={() => { setText(""); setResult(null); setError(null); }}
-          style={{
-            fontSize: 12, padding: "7px 14px", border: "1px solid #E5E0DA", borderRadius: 8,
-            background: "#fff", color: "#6B7280", cursor: "pointer", fontFamily: "inherit",
-          }}
-        >
-          ✕ Effacer
-        </button>
+        {/* ── Input Card ── */}
+        <div style={s.card}>
+          <p style={s.sectionTitle}>Analyze Email</p>
 
-        <div style={{ flex: 1 }} />
+          {/* Subject */}
+          <div style={{ marginBottom: 18 }}>
+            <label style={s.label}>Subject Line</label>
+            <input
+              style={s.input}
+              placeholder="Enter email subject..."
+              value={subject}
+              onChange={e => setSubject(e.target.value)}
+            />
+          </div>
 
-        <button
-          onClick={analyze}
-          disabled={!isValid || loading}
-          style={{
-            display: "flex", alignItems: "center", gap: 9,
-            padding: "10px 24px", borderRadius: 10, border: "none",
-            background: isValid && !loading ? "#111827" : "#D1D5DB",
-            color: isValid && !loading ? "#fff" : "#9CA3AF",
-            fontSize: 14, fontWeight: 600, cursor: isValid && !loading ? "pointer" : "default",
-            fontFamily: "inherit", transition: "background 0.15s, transform 0.1s",
-            transform: loading ? "none" : undefined,
-          }}
-        >
-          {loading ? (
-            <>
-              <div style={{ width: 15, height: 15, border: "2px solid rgba(255,255,255,0.3)", borderTopColor: "#fff", borderRadius: "50%", animation: "spin 0.7s linear infinite" }} />
-              Analyse en cours…
-            </>
-          ) : (
-            <>🔍 Analyser</>
+          {/* Body */}
+          <div style={{ marginBottom: 24 }}>
+            <label style={s.label}>Email Body</label>
+            <textarea
+              style={s.textarea}
+              placeholder="Paste the full email body here..."
+              value={body}
+              onChange={e => setBody(e.target.value)}
+            />
+          </div>
+
+          {/* Buttons */}
+          <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+            <button style={{
+                ...s.btn,
+                opacity: loading || (!subject.trim() && !body.trim()) ? 0.5 : 1
+              }}
+              disabled={loading || (!subject.trim() && !body.trim())}
+              onClick={analyze}
+              onMouseEnter={e => e.target.style.opacity = "0.85"}
+              onMouseLeave={e => e.target.style.opacity = "1"}
+            >
+              {loading ? "⏳ ANALYZING..." : "🔍 ANALYZE EMAIL"}
+            </button>
+            <button style={s.btnClear} onClick={clear}>CLEAR</button>
+            <span style={{ fontSize: 12, color: "#475569", marginLeft: 8 }}>
+              {body.length > 0 ? `${body.length} chars` : ""}
+            </span>
+          </div>
+
+          {/* Error */}
+          {error && (
+            <div style={{
+              marginTop: 16,
+              background: "#ff2d2d11",
+              border: "1px solid #ff2d2d44",
+              borderRadius: 8,
+              padding: "12px 16px",
+              color: "#fca5a5",
+              fontSize: 13,
+            }}>
+              ❌ {error}
+            </div>
           )}
-        </button>
-      </div>
-
-      {/* Erreur */}
-      {error && (
-        <div style={{ padding: "14px 18px", background: "#FFF0F0", border: "1px solid #F5C0C0", borderRadius: 10, color: "#B23232", fontSize: 13, marginBottom: 20 }}>
-          <strong>Erreur :</strong> {error}
         </div>
-      )}
 
-      {/* Résultat */}
-      {result && <ResultCard result={result} />}
+        {/* ── Result ── */}
+        <ResultCard />
 
-      {/* Placeholder vide */}
-      {!result && !error && !loading && (
-        <div style={{ textAlign: "center", padding: "32px 0", color: "#C4BFB8", fontSize: 13 }}>
-          <div style={{ fontSize: 36, marginBottom: 10, opacity: 0.4 }}>🛡</div>
-          Entrez un texte et cliquez sur <strong style={{ color: "#9CA3AF" }}>Analyser</strong> pour obtenir une évaluation
+        {/* ── History ── */}
+        {history.length > 0 && (
+          <div style={s.card}>
+            <p style={s.sectionTitle}>Recent Analyses</p>
+            <div>
+              {history.map((h, i) => (
+                <div key={i} style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  padding: "10px 0",
+                  borderBottom: i < history.length - 1 ? "1px solid #1e293b" : "none",
+                  fontSize: 13,
+                }}>
+                  <span style={{
+                    color: h.verdict === "PHISHING" ? "#ff2d2d" : "#00c853",
+                    fontWeight: 700,
+                    minWidth: 100
+                  }}>
+                    {h.verdict === "PHISHING" ? "⚠ PHISHING" : "✓ SAFE"}
+                  </span>
+                  <span style={{ color: "#94a3b8", flex: 1,
+                                 overflow: "hidden", textOverflow: "ellipsis",
+                                 whiteSpace: "nowrap", margin: "0 16px" }}>
+                    {h.subject || "(no subject)"}
+                  </span>
+                  <span style={{ color: "#475569", minWidth: 50, textAlign: "right" }}>
+                    {h.time}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* ── Footer info ── */}
+        <div style={{ textAlign: "center", color: "#334155", fontSize: 12,
+                      letterSpacing: "0.1em", marginTop: 16 }}>
+          BiLSTM · AUC 0.9988 · F1 99.09% · Trained on 76k emails
         </div>
-      )}
+
+      </main>
     </div>
   );
 }

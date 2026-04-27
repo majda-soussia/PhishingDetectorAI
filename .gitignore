@@ -3,3 +3,5 @@ venv_tf
 model/models
 Phase1_Data_Loading_Cleaning.ipynb
 backend/__pycache__
+data/*.csv
+model/data/*.csv
